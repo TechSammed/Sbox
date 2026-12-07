@@ -24,4 +24,7 @@ export function profileToText(p: Profile): string {
 // Request body for POST /matches.
 export const matchPayload = (p: Profile) => ({
   profile_text: profileToText(p),
+  name: p.name.trim() || undefined,
+  contact: p.contact.trim() || undefined,
+  email: p.email.trim() || undefined,
 });

@@ -9,7 +9,8 @@ export type Priority = "low" | "medium" | "high";
 
 export interface Entry { id: string; title: string; org: string; start: string; end: string; detail: string }
 export interface Profile {
-  name: string; email: string; headline: string; location: string; summary: string;
+  name: string; contact: string; email: string; headline: string; location: string; summary: string;
+  submittedAt: string;
   skills: string[]; interests: string[]; roles: string[]; industries: string[];
   education: Entry[]; experience: Entry[]; projects: Entry[];
 }
@@ -27,6 +28,7 @@ export interface State {
   saved: string[];
   matches: Startup[];
   matchesAt: string;
+  selectedStartupIds: string[];
   recent: { id: string; name: string; at: string }[];
   apps: AppItem[];
   events: CalEvent[];
@@ -34,10 +36,37 @@ export interface State {
 }
 
 export const emptyProfile: Profile = {
-  name: "", email: "", headline: "", location: "", summary: "",
+  name: "", contact: "", email: "", headline: "", location: "", summary: "", submittedAt: "",
   skills: [], interests: [], roles: [], industries: [], education: [], experience: [], projects: [],
 };
-const initial: State = { profile: emptyProfile, saved: [], matches: [], matchesAt: "", recent: [], apps: [], events: [], activity: [] };
+const initial: State = { profile: emptyProfile, saved: [], matches: [], matchesAt: "", selectedStartupIds: [], recent: [], apps: [], events: [], activity: [] };
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const CONTACT_RE = /^\+?[\d ]+$/;
+
+export function validateProfile(p: Profile): { name?: string; contact?: string; email?: string } {
+  const errors: { name?: string; contact?: string; email?: string } = {};
+  if (!p.name.trim()) errors.name = "Full name is required.";
+  const contact = p.contact.trim();
+  const digits = contact.replace(/[\s+]/g, "");
+  if (!contact) {
+    errors.contact = "Contact phone number is required.";
+  } else if (!CONTACT_RE.test(contact) || digits.length < 7 || digits.length > 15) {
+    errors.contact = "Enter 7–15 digits (optional leading + and spaces allowed).";
+  }
+  const email = p.email.trim();
+  if (!email) {
+    errors.email = "Email address is required.";
+  } else if (!EMAIL_RE.test(email)) {
+    errors.email = "Enter a valid email address.";
+  }
+  return errors;
+}
+
+export function isProfileComplete(p: Profile): boolean {
+  const errs = validateProfile(p);
+  return !errs.name && !errs.contact && !errs.email;
+}
 
 const KEY = "sbox.workspace.v1";
 let state: State = initial;
@@ -47,7 +76,14 @@ const emit = () => listeners.forEach((l) => l());
 export function hydrateStore() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) state = { ...initial, ...(JSON.parse(raw) as Partial<State>) };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<State>;
+      state = {
+        ...initial,
+        ...parsed,
+        profile: { ...emptyProfile, ...(parsed.profile ?? {}) },
+      };
+    }
   } catch { /* ignore corrupt storage */ }
   emit();
 }

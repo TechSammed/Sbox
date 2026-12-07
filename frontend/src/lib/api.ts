@@ -138,17 +138,45 @@ export function normalizeOutreach(o: Raw): Outreach {
   };
 }
 
+export interface ExtractedResume {
+  name: string;
+  summary: string;
+  education: string[];
+  past_companies: string[];
+  skills: string[];
+  interests: string[];
+}
+
+export interface ProfileSubmissionResponse {
+  name: string;
+  contact: string;
+  email: string;
+  submitted_at: string;
+}
+
 export const api = {
   health: () => request<unknown>("/"),
+  submitProfile: async (payload: { name: string; contact: string; email: string; profile_text?: string }) =>
+    request<ProfileSubmissionResponse>("/profile", json(payload)),
+  extractResume: async (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<ExtractedResume>("/profile/extract", { method: "POST", body: fd });
+  },
   matches: async (profile: unknown) =>
     asList(await request<unknown>("/matches", json(profile)), "matches", "results", "data").map((r, i) => normalizeStartup(r, i + 1)),
   startup: async (id: string) => normalizeStartup(await request<Raw>(`/startup/${encodeURIComponent(id)}`)),
   generateEmail: async (payload: unknown) => normalizeOutreach(await request<Raw>("/email/generate", json(payload))),
+  generateBatch: async (payload: { outreach_ids: number[]; profile_text?: string }) => {
+    const res = await request<{ drafts: Raw[] }>("/email/generate-batch", json(payload));
+    return (res.drafts ?? []).map(normalizeOutreach);
+  },
   updateEmail: async (id: string, payload: { subject: string; body: string }) =>
     request<Raw>(`/email/${encodeURIComponent(id)}`, json({ draft_text: combineDraftText(payload.subject, payload.body) }, "PUT")),
-  send: async (id: string, files: File[]) => {
+  send: async (id: string, files: File[], replyToEmail?: string) => {
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));
+    if (replyToEmail && replyToEmail.trim()) fd.append("reply_to", replyToEmail.trim());
     return request<Raw>(`/outreach/${encodeURIComponent(id)}/send`, { method: "POST", body: fd });
   },
   outreach: async () => asList(await request<unknown>("/outreach"), "outreach", "items", "data").map(normalizeOutreach),

@@ -1,8 +1,10 @@
 """Groq-powered personalized cold email draft generator."""
 
 from collections.abc import Mapping
+import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from dotenv import load_dotenv
@@ -117,6 +119,81 @@ def generate_email_draft(
     if not draft:
         raise RuntimeError("Groq API returned an empty email draft.")
     return draft
+
+
+def _normalize_str_list(value: Any) -> list[str]:
+    """Normalize a JSON value into a clean list of non-empty strings."""
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    if isinstance(value, str) and value.strip():
+        return [part.strip() for part in re.split(r"[,;\n]+", value) if part.strip()]
+    return []
+
+
+def extract_profile_from_resume_text(
+    raw_text: str,
+    model: str = DEFAULT_MODEL,
+) -> dict[str, Any]:
+    """Send extracted resume text to Groq and return structured profile JSON."""
+    cleaned = (raw_text or "").strip()
+    if not cleaned:
+        raise ValueError("Resume text is empty.")
+
+    client = _load_groq_client()
+    system_prompt = (
+        "Extract structured candidate details from the resume text.\n"
+        "Return ONLY valid JSON (no markdown, no explanation) with these exact 6 keys:\n"
+        "{\n"
+        '  "name": "string",\n'
+        '  "summary": "string",\n'
+        '  "education": ["string"],\n'
+        '  "past_companies": ["string"],\n'
+        '  "skills": ["string"],\n'
+        '  "interests": ["string"]\n'
+        "}\n"
+        "Rules:\n"
+        "- Use ONLY facts present in the resume text. Do NOT invent anything.\n"
+        "- For summary: if a summary/objective is present in the resume, clean and "
+        "return it; if NO summary is present in the resume, write a concise 2-3 sentence "
+        "professional summary strictly based on the candidate's real education, "
+        "experience, and skills in the resume text.\n"
+        "- If other fields are missing, return \"\" for name or [] for list fields.\n"
+        "- For education include degree and institution strings; for past_companies "
+        "include company/organization and role if stated."
+    )
+
+    request_kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": f"Resume text:\n{cleaned[:12000]}"},
+        ],
+        "temperature": 0.1,
+        "max_completion_tokens": 1200,
+    }
+    if model.startswith(("openai/gpt-oss", "qwen/")):
+        request_kwargs["reasoning_effort"] = "low"
+
+    response = client.chat.completions.create(**request_kwargs)
+    raw_out = (response.choices[0].message.content or "").strip()
+    if not raw_out:
+        raise RuntimeError("Groq API returned an empty extraction response.")
+
+    # Strip optional ```json ... ``` fences if emitted.
+    fenced = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_out, flags=re.IGNORECASE).strip()
+    match = re.search(r"\{.*\}", fenced, flags=re.DOTALL)
+    if not match:
+        raise RuntimeError("Groq extraction output was not valid JSON.")
+
+    parsed = json.loads(match.group(0))
+    return {
+        "name": str(parsed.get("name") or "").strip(),
+        "summary": str(parsed.get("summary") or "").strip(),
+        "education": _normalize_str_list(parsed.get("education")),
+        "past_companies": _normalize_str_list(parsed.get("past_companies")),
+        "skills": _normalize_str_list(parsed.get("skills")),
+        "interests": _normalize_str_list(parsed.get("interests")),
+    }
 
 
 if __name__ == "__main__":

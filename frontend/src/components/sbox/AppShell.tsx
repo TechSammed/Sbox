@@ -2,15 +2,16 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
-  BarChart3, CalendarDays, Compass, FileText, KanbanSquare, LayoutDashboard, Mail, Search, UserRound, Star, Command as CmdIcon,
+  BarChart3, CalendarDays, Compass, FileText, KanbanSquare, LayoutDashboard, Lock, Mail, Search, UserRound, Star, Command as CmdIcon,
 } from "lucide-react";
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
   SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar,
 } from "@/components/ui/sidebar";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Button } from "@/components/ui/button";
 import { api, API_BASE_URL } from "@/lib/api";
-import { hydrateStore, useStore } from "@/lib/store";
+import { hydrateStore, isProfileComplete, useStore } from "@/lib/store";
 import { TestModeChip } from "./ui";
 import { cn } from "@/lib/utils";
 
@@ -18,8 +19,8 @@ export const NAV = [
   { title: "Overview", url: "/", icon: LayoutDashboard, key: "o" },
   { title: "My Profile", url: "/profile", icon: UserRound, key: "p" },
   { title: "Discover", url: "/discover", icon: Compass, key: "d" },
-  { title: "Applications", url: "/applications", icon: KanbanSquare, key: "a" },
   { title: "Outreach", url: "/outreach", icon: Mail, key: "e" },
+  { title: "Applications", url: "/applications", icon: KanbanSquare, key: "a" },
   { title: "Calendar", url: "/calendar", icon: CalendarDays, key: "c" },
   { title: "Documents", url: "/documents", icon: FileText, key: "f" },
   { title: "Analytics", url: "/analytics", icon: BarChart3, key: "n" },
@@ -50,11 +51,12 @@ function Health() {
   );
 }
 
-function AppSidebar() {
+function AppSidebar({ unlocked }: { unlocked: boolean }) {
   const path = useRouterState({ select: (r) => r.location.pathname });
   const { state } = useSidebar();
   const recent = useStore((s) => s.recent);
   const active = (u: string) => (u === "/" ? path === "/" : path.startsWith(u));
+  const isOpenRoute = (u: string) => u === "/" || u === "/profile";
   return (
     <Sidebar collapsible="icon" className="border-sidebar-border">
       <SidebarHeader className="px-3 py-4"><Logo compact={state === "collapsed"} /></SidebarHeader>
@@ -63,14 +65,27 @@ function AppSidebar() {
           <SidebarGroupLabel className="font-mono text-[10px] uppercase tracking-[0.16em] text-sidebar-foreground/50">Workspace</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              {NAV.map((n) => (
-                <SidebarMenuItem key={n.url}>
-                  <SidebarMenuButton asChild isActive={active(n.url)} tooltip={n.title}
-                    className="data-[active=true]:bg-sidebar-accent data-[active=true]:text-sidebar-primary">
-                    <Link to={n.url}><n.icon className="size-4" /><span>{n.title}</span></Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
+              {NAV.map((n) => {
+                const locked = !unlocked && !isOpenRoute(n.url);
+                return (
+                  <SidebarMenuItem key={n.url}>
+                    {locked ? (
+                      <SidebarMenuButton
+                        tooltip={`${n.title} — complete Profile first`}
+                        aria-disabled="true"
+                        className="cursor-not-allowed opacity-45 hover:bg-transparent"
+                      >
+                        <Lock className="size-4" /><span>{n.title}</span>
+                      </SidebarMenuButton>
+                    ) : (
+                      <SidebarMenuButton asChild isActive={active(n.url)} tooltip={n.title}
+                        className="data-[active=true]:bg-sidebar-accent data-[active=true]:text-sidebar-primary">
+                        <Link to={n.url}><n.icon className="size-4" /><span>{n.title}</span></Link>
+                      </SidebarMenuButton>
+                    )}
+                  </SidebarMenuItem>
+                );
+              })}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -96,7 +111,7 @@ function AppSidebar() {
   );
 }
 
-function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => void }) {
+function Palette({ open, setOpen, unlocked }: { open: boolean; setOpen: (o: boolean) => void; unlocked: boolean }) {
   const nav = useNavigate();
   const matches = useStore((s) => s.matches);
   const go = (fn: () => void) => { setOpen(false); fn(); };
@@ -106,14 +121,14 @@ function Palette({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => vo
       <CommandList>
         <CommandEmpty>Nothing found.</CommandEmpty>
         <CommandGroup heading="Pages">
-          {NAV.map((n) => (
+          {NAV.filter((n) => unlocked || n.url === "/" || n.url === "/profile").map((n) => (
             <CommandItem key={n.url} onSelect={() => go(() => void nav({ to: n.url }))}>
               <n.icon className="size-4" />{n.title}
               <span className="ml-auto font-mono text-[10px] text-muted-foreground">G {n.key.toUpperCase()}</span>
             </CommandItem>
           ))}
         </CommandGroup>
-        {matches.length > 0 && (
+        {unlocked && matches.length > 0 && (
           <CommandGroup heading="Matched startups">
             {matches.slice(0, 30).map((m) => (
               <CommandItem key={m.id} value={`${m.name} ${m.sector}`} onSelect={() => go(() => void nav({ to: "/startup/$startupId", params: { startupId: m.id } }))}>
@@ -131,24 +146,35 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const nav = useNavigate();
   const path = useRouterState({ select: (r) => r.location.pathname });
+  const profile = useStore((s) => s.profile);
+  const unlocked = isProfileComplete(profile);
+  const isLanding = path === "/";
+  const isOpenRoute = isLanding || path.startsWith("/profile");
   useEffect(() => { hydrateStore(); }, []);
   useEffect(() => {
+    if (isLanding) return;
     let g = false;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setOpen((o) => !o); return; }
       const t = e.target as HTMLElement;
       if (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
       if (e.key === "g") { g = true; setTimeout(() => (g = false), 800); return; }
-      if (g) { const n = NAV.find((x) => x.key === e.key); if (n) { g = false; void nav({ to: n.url }); } }
+      if (g) {
+        const n = NAV.find((x) => x.key === e.key);
+        if (n && (unlocked || n.url === "/" || n.url === "/profile")) { g = false; void nav({ to: n.url }); }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [nav]);
+  }, [nav, unlocked, isLanding]);
+  if (isLanding) {
+    return <div className="min-h-screen bg-background">{children}</div>;
+  }
   const current = NAV.find((n) => (n.url === "/" ? path === "/" : path.startsWith(n.url)));
   return (
     <SidebarProvider>
       <div className="flex min-h-screen w-full">
-        <AppSidebar />
+        <AppSidebar unlocked={unlocked} />
         <SidebarInset className="min-w-0 bg-background">
           <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background/80 px-4 backdrop-blur-md md:px-6">
             <SidebarTrigger />
@@ -160,10 +186,25 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
             <TestModeChip />
           </header>
-          <main key={path} className="mx-auto w-full max-w-[1400px] px-4 py-8 animate-rise md:px-8">{children}</main>
+          <main key={path} className="mx-auto w-full max-w-[1400px] px-4 py-8 animate-rise md:px-8">
+            {!unlocked && !isOpenRoute ? (
+              <div className="mx-auto max-w-lg rounded-2xl border bg-card p-8 text-center shadow-soft">
+                <div className="mx-auto mb-4 grid size-12 place-items-center rounded-xl border bg-muted/40">
+                  <Lock className="size-5 text-primary" />
+                </div>
+                <h2 className="text-xl font-semibold text-foreground">Complete your profile first</h2>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Before matching startups or drafting outreach, fill in your required details: <strong>Full name</strong>, <strong>Contact (phone)</strong>, and a valid <strong>Email</strong>.
+                </p>
+                <Button asChild className="mt-6 bg-brand shadow-lift">
+                  <Link to="/profile">Go to My Profile</Link>
+                </Button>
+              </div>
+            ) : children}
+          </main>
         </SidebarInset>
       </div>
-      <Palette open={open} setOpen={setOpen} />
+      <Palette open={open} setOpen={setOpen} unlocked={unlocked} />
     </SidebarProvider>
   );
 }

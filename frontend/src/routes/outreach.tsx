@@ -1,8 +1,8 @@
-import { createFileRoute, Link, useBlocker } from "@tanstack/react-router";
+import { createFileRoute, Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Copy, Eye, FileText, FlaskConical, Inbox, Loader2, Mail, Paperclip, PenLine, RefreshCw, Save, Send, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Copy, Eye, FileText, FlaskConical, Inbox, Loader2, Mail, Paperclip, PenLine, RefreshCw, Save, Send, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -12,14 +12,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { EmptyState, ErrorState, PageHeader, fmtRel } from "@/components/sbox/ui";
 import { api, type Outreach } from "@/lib/api";
-import { addToPipeline, log, moveApp, useStore } from "@/lib/store";
+import { addToPipeline, log, moveApp, setState, useStore } from "@/lib/store";
 import { profileToText } from "@/lib/matching";
 import { useDocs, docs } from "@/lib/documents";
 import { formatBytes, MAX_TOTAL, validateAttachments } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/outreach")({
-  validateSearch: (s: Record<string, unknown>): { startup?: string } => (typeof s["startup"] === "string" ? { startup: s["startup"] } : {}),
+  validateSearch: (s: Record<string, unknown>): { startup?: string; batch?: string } => ({
+    ...(typeof s["startup"] === "string" ? { startup: s["startup"] } : {}),
+    ...(typeof s["batch"] === "string" ? { batch: s["batch"] } : {}),
+  }),
   head: () => ({ meta: [
     { title: "Outreach — Sbox" }, { name: "description", content: "Generate, edit and send personalized founder outreach." },
     { property: "og:title", content: "Outreach — Sbox" }, { property: "og:description", content: "AI-written founder emails you can review and send." },
@@ -32,16 +35,22 @@ interface Draft { id: string; startupId: string; startupName: string; subject: s
 
 function OutreachPage() {
   const search = Route.useSearch();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const profile = useStore((s) => s.profile);
   const matches = useStore((s) => s.matches);
+  const selectedIds = useStore((s) => s.selectedStartupIds);
   const apps = useStore((s) => s.apps);
   const [startupId, setStartupId] = useState(search.startup ?? "");
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [batchQueue, setBatchQueue] = useState<Outreach[]>([]);
+  const [batchChoice, setBatchChoice] = useState<"ask" | "review" | "done" | null>(null);
+  const [reviewIdx, setReviewIdx] = useState(0);
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [confirmSend, setConfirmSend] = useState(false);
   const files = useDocs();
   const fileInput = useRef<HTMLInputElement>(null);
+  const batchStarted = useRef(false);
 
   const list = useQuery({ queryKey: ["outreach"], queryFn: api.outreach, retry: 1 });
   const startup = matches.find((m) => m.id === startupId);
@@ -49,6 +58,45 @@ function OutreachPage() {
   useBlocker({ shouldBlockFn: () => dirty && !window.confirm("You have unsaved edits. Leave anyway?"), enableBeforeUnload: () => dirty });
 
   const open = (o: Outreach) => setDraft({ id: o.id, startupId: o.startupId, startupName: o.startupName || matches.find((m) => m.id === o.startupId)?.name || "Startup", subject: o.subject, body: o.body, baseSubject: o.subject, baseBody: o.body });
+
+  const batchGen = useMutation({
+    mutationFn: (outreachIds: number[]) =>
+      api.generateBatch({
+        outreach_ids: outreachIds,
+        ...(profileToText(profile) ? { profile_text: profileToText(profile) } : {}),
+      }),
+    onSuccess: (drafts) => {
+      setBatchQueue(drafts);
+      setBatchChoice("ask");
+      setReviewIdx(0);
+      log("outreach", `Generated ${drafts.length} emails in parallel`);
+      void qc.invalidateQueries({ queryKey: ["outreach"] });
+      toast.success(`Generated ${drafts.length} email draft${drafts.length === 1 ? "" : "s"} in parallel`);
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const sendAll = useMutation({
+    mutationFn: async (items: Outreach[]) => {
+      return Promise.all(items.map((item) => api.send(item.id, files, profile.email)));
+    },
+    onSuccess: (_, items) => {
+      items.forEach((item) => {
+        log("sent", `Sent outreach for ${item.startupName} (test mode)`);
+        const st = matches.find((m) => m.id === item.startupId);
+        if (st) {
+          const a = apps.find((x) => x.startupId === st.id) ?? addToPipeline(st);
+          moveApp(a.id, "Contacted");
+        }
+      });
+      setState(() => ({ selectedStartupIds: [] }));
+      setBatchChoice("done");
+      setDraft(null);
+      void qc.invalidateQueries({ queryKey: ["outreach"] });
+      toast.success(`Sent ${items.length} email${items.length === 1 ? "" : "s"} to your test inbox (${profile.email || "SENDER_EMAIL"})`);
+    },
+    onError: (e) => toast.error(e.message),
+  });
 
   const gen = useMutation({
     mutationFn: () => {
@@ -73,11 +121,18 @@ function OutreachPage() {
   });
   const save = useMutation({
     mutationFn: (d: Draft) => api.updateEmail(d.id, { subject: d.subject, body: d.body }),
-    onSuccess: (_, d) => { setDraft({ ...d, baseSubject: d.subject, baseBody: d.body }); void qc.invalidateQueries({ queryKey: ["outreach"] }); toast.success("Edits saved"); },
+    onSuccess: (_, d) => {
+      setDraft({ ...d, baseSubject: d.subject, baseBody: d.body });
+      setBatchQueue((q) =>
+        q.map((item) => (item.id === d.id ? { ...item, subject: d.subject, body: d.body } : item)),
+      );
+      void qc.invalidateQueries({ queryKey: ["outreach"] });
+      toast.success("Edits saved");
+    },
     onError: (e) => toast.error(e.message),
   });
   const send = useMutation({
-    mutationFn: (d: Draft) => api.send(d.id, files),
+    mutationFn: (d: Draft) => api.send(d.id, files, profile.email),
     onSuccess: (_, d) => {
       log("sent", `Sent outreach for ${d.startupName} (test mode)`);
       const st = matches.find((m) => m.id === d.startupId);
@@ -89,6 +144,20 @@ function OutreachPage() {
   });
 
   useEffect(() => { if (search.startup) setStartupId(search.startup); }, [search.startup]);
+
+  useEffect(() => {
+    if (search.batch === "1" && !batchStarted.current && selectedIds.length > 0) {
+      const targetOutreachIds = selectedIds
+        .map((id) => matches.find((m) => m.id === id)?.outreachId)
+        .filter((oid): oid is string => !!oid)
+        .map((oid) => Number(oid));
+      if (targetOutreachIds.length > 0) {
+        batchStarted.current = true;
+        batchGen.mutate(targetOutreachIds);
+        void navigate({ to: "/outreach", search: {}, replace: true });
+      }
+    }
+  }, [search.batch, selectedIds, matches, batchGen, navigate]);
 
   const words = draft ? draft.body.trim().split(/\s+/).filter(Boolean).length : 0;
   const suggestions = useMemo(() => {
@@ -144,7 +213,58 @@ function OutreachPage() {
         </aside>
 
         <section className="min-w-0">
-          {gen.isPending && !draft ? (
+          {batchGen.isPending ? (
+            <div className="rounded-xl border bg-card p-6 shadow-soft">
+              <div className="mb-4 flex items-center gap-2 text-sm text-primary">
+                <Sparkles className="size-4 animate-pulse" />
+                Generating {selectedIds.length} personalized email{selectedIds.length === 1 ? "" : "s"} in parallel…
+              </div>
+              <div className="space-y-3">{[40, 100, 92, 96, 70, 85].map((w, i) => <div key={i} className="h-3.5 rounded ai-shimmer" style={{ width: `${w}%` }} />)}</div>
+            </div>
+          ) : batchChoice === "ask" && batchQueue.length > 0 ? (
+            <div className="rounded-xl border bg-card p-6 shadow-soft space-y-5">
+              <div>
+                <p className="font-mono text-[11px] uppercase tracking-wider text-primary">{batchQueue.length} Drafts Ready</p>
+                <h2 className="mt-1 text-xl font-semibold text-foreground">Do you want to review each email before sending, or send all now?</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  All {batchQueue.length} email{batchQueue.length === 1 ? "" : "s"} were generated concurrently for: {batchQueue.map((b) => b.startupName).join(", ")}.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const first = batchQueue[0];
+                    if (!first) return;
+                    setBatchChoice("review");
+                    setReviewIdx(0);
+                    open(first);
+                    setStartupId(first.startupId);
+                  }}
+                >
+                  <PenLine className="size-4" />Review each email
+                </Button>
+                <Button
+                  className="bg-brand shadow-lift"
+                  disabled={sendAll.isPending}
+                  onClick={() => sendAll.mutate(batchQueue)}
+                >
+                  {sendAll.isPending ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+                  {sendAll.isPending ? "Sending all…" : `Send all now (${batchQueue.length})`}
+                </Button>
+              </div>
+            </div>
+          ) : batchChoice === "done" ? (
+            <div className="rounded-xl border bg-card p-6 shadow-soft space-y-4">
+              <div className="flex items-center gap-2 text-success">
+                <CheckCircle2 className="size-5" />
+                <h2 className="text-lg font-semibold text-foreground">All {batchQueue.length} outreach email{batchQueue.length === 1 ? "" : "s"} sent (test mode)</h2>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Delivered to <code className="rounded bg-muted px-1 font-mono text-xs">SENDER_EMAIL</code> with <code className="rounded bg-muted px-1 font-mono text-xs">Reply-To: {profile.email || "SENDER_EMAIL"}</code>. All statuses are updated in the Outreach tracker on the left.
+              </p>
+            </div>
+          ) : gen.isPending && !draft ? (
             <div className="rounded-xl border bg-card p-6 shadow-soft"><div className="mb-4 flex items-center gap-2 text-sm text-primary"><Sparkles className="size-4 animate-pulse" />Writing a personalized email…</div>
               <div className="space-y-3">{[40, 100, 92, 96, 70, 85].map((w, i) => <div key={i} className="h-3.5 rounded ai-shimmer" style={{ width: `${w}%` }} />)}</div></div>
           ) : !draft ? (
@@ -153,8 +273,48 @@ function OutreachPage() {
             <div className="rounded-xl border bg-card shadow-soft">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3">
                 <div className="flex min-w-0 items-center gap-2"><Mail className="size-4 text-primary" /><span className="truncate text-sm font-semibold">To the founder of {draft.startupName}</span>
-                  <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", dirty ? "bg-warning/20 text-warning-foreground" : "bg-success/10 text-success")}>{dirty ? "Unsaved edits" : "Saved"}</span></div>
+                  <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", dirty ? "bg-warning/20 text-warning-foreground" : "bg-success/10 text-success")}>{dirty ? "Unsaved edits" : "Saved"}</span>
+                  {batchChoice === "review" && batchQueue.length > 1 && (
+                    <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      Draft {reviewIdx + 1} of {batchQueue.length}
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center gap-1.5">
+                  {batchChoice === "review" && batchQueue.length > 1 && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={reviewIdx === 0}
+                        onClick={() => {
+                          const next = reviewIdx - 1;
+                          const item = batchQueue[next];
+                          if (!item) return;
+                          setReviewIdx(next);
+                          open(item);
+                          setStartupId(item.startupId);
+                        }}
+                      >
+                        <ArrowLeft className="size-4" />Prev
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={reviewIdx >= batchQueue.length - 1}
+                        onClick={() => {
+                          const next = reviewIdx + 1;
+                          const item = batchQueue[next];
+                          if (!item) return;
+                          setReviewIdx(next);
+                          open(item);
+                          setStartupId(item.startupId);
+                        }}
+                      >
+                        Next<ArrowRight className="size-4" />
+                      </Button>
+                    </>
+                  )}
                   <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard.writeText(`Subject: ${draft.subject}\n\n${draft.body}`); toast.success("Copied to clipboard"); }}><Copy className="size-4" />Copy</Button>
                   <Button size="sm" variant="ghost" disabled={gen.isPending} onClick={() => (dirty ? setConfirmRegen(true) : gen.mutate())}><RefreshCw className={cn("size-4", gen.isPending && "animate-spin")} />Regenerate</Button>
                   <Button size="sm" variant="outline" disabled={!dirty || save.isPending} onClick={() => save.mutate(draft)}><Save className="size-4" />Save</Button>

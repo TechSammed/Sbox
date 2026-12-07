@@ -1,8 +1,8 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Compass, ExternalLink, GitCompare, LayoutGrid, Linkedin, List, Mail, Search, Sparkles, Star, Globe, KanbanSquare } from "lucide-react";
+import { AlertCircle, ArrowRight, Check, Compass, ExternalLink, GitCompare, LayoutGrid, Linkedin, List, Mail, Search, Sparkles, Star, Globe, KanbanSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -39,23 +39,30 @@ function Links({ s }: { s: Startup }) {
 }
 
 function Discover() {
+  const navigate = useNavigate();
   const profile = useStore((s) => s.profile);
   const matches = useStore((s) => s.matches);
   const matchesAt = useStore((s) => s.matchesAt);
   const saved = useStore((s) => s.saved);
+  const selectedIds = useStore((s) => s.selectedStartupIds);
   const [q, setQ] = useState("");
   const [sector, setSector] = useState("all");
   const [stage, setStage] = useState("all");
   const [sort, setSort] = useState<Sort>("rank");
   const [view, setView] = useState<"grid" | "table">("table");
   const [onlySaved, setOnlySaved] = useState(false);
-  const [compare, setCompare] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [selectionNotice, setSelectionNotice] = useState(false);
   const [preview, setPreview] = useState<Startup | null>(null);
 
   const run = useMutation({
     mutationFn: () => api.matches(matchPayload(profile)),
-    onSuccess: (m) => { setState(() => ({ matches: m, matchesAt: new Date().toISOString() })); log("match", `Found ${m.length} matches`); toast.success(`${m.length} startups ranked for you`); },
+    onSuccess: (m) => {
+      setState(() => ({ matches: m, matchesAt: new Date().toISOString(), selectedStartupIds: [] }));
+      setSelectionNotice(false);
+      log("match", `Found ${m.length} matches`);
+      toast.success(`${m.length} startups ranked for you`);
+    },
   });
 
   const sectors = useMemo(() => Array.from(new Set(matches.map((m) => m.sector).filter(Boolean))).sort(), [matches]);
@@ -69,19 +76,46 @@ function Discover() {
     if (sort === "stage") return [...r].sort((a, b) => a.stage.localeCompare(b.stage));
     return r; // backend order
   }, [matches, q, sector, stage, sort, onlySaved, saved]);
-  const toggleCompare = (id: string) => setCompare((c) => (c.includes(id) ? c.filter((x) => x !== id) : c.length >= 3 ? c : [...c, id]));
+  const toggleSelected = (id: string) => {
+    setSelectionNotice(false);
+    setState((s) => ({
+      selectedStartupIds: s.selectedStartupIds.includes(id)
+        ? s.selectedStartupIds.filter((x) => x !== id)
+        : [...s.selectedStartupIds, id],
+    }));
+  };
+  const proceed = () => {
+    if (selectedIds.length === 0) {
+      setSelectionNotice(true);
+      toast.error("Select at least one startup to proceed.");
+      return;
+    }
+    void navigate({ to: "/outreach", search: { batch: "1" } });
+  };
   const profileThin = !profile.skills.length && !profile.roles.length && !profile.industries.length;
 
   return (
     <>
       <PageHeader eyebrow="Discover" title="Startups matched to you"
-        description={matchesAt ? `Ranked by the Sbox matching engine · last run ${fmtRel(matchesAt)}` : "Run matching to rank startups against your profile."}
+        description={matchesAt ? `Select startups you want to contact, then proceed to generate emails · last run ${fmtRel(matchesAt)}` : "Run matching to rank startups against your profile, then select targets for outreach."}
         actions={<>
-          {compare.length > 1 && <Button variant="outline" onClick={() => setCompareOpen(true)}><GitCompare className="size-4" />Compare {compare.length}</Button>}
-          <Button onClick={() => run.mutate()} disabled={run.isPending} className="bg-brand shadow-lift">
+          {selectedIds.length > 1 && selectedIds.length <= 3 && <Button variant="outline" onClick={() => setCompareOpen(true)}><GitCompare className="size-4" />Compare {selectedIds.length}</Button>}
+          <Button variant="outline" onClick={() => run.mutate()} disabled={run.isPending}>
             <Sparkles className={cn("size-4", run.isPending && "animate-spin")} />{run.isPending ? "Matching…" : matches.length ? "Re-run matching" : "Find matches"}
           </Button>
+          {matches.length > 0 && (
+            <Button onClick={proceed} className="bg-brand shadow-lift">
+              Proceed with selected ({selectedIds.length})<ArrowRight className="size-4" />
+            </Button>
+          )}
         </>} />
+
+      {selectionNotice && selectedIds.length === 0 && (
+        <div className="mb-6 flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 p-3.5 text-sm text-foreground">
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
+          <p>Select at least one startup below using its checkbox or <strong>Select</strong> button before proceeding.</p>
+        </div>
+      )}
 
       {profileThin && <div className="mb-6 rounded-xl border border-info/30 bg-info/5 p-4 text-sm">Your profile has no skills, roles or industries yet. <Link to="/profile" className="font-medium text-primary underline-offset-2 hover:underline">Complete it</Link> for sharper matches.</div>}
       {run.isError && <div className="mb-6"><ErrorState message={run.error.message} onRetry={() => run.mutate()} /></div>}
@@ -97,6 +131,9 @@ function Discover() {
             <Select value={sort} onValueChange={(v) => setSort(v as Sort)}><SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
               <SelectContent><SelectItem value="rank">Sbox ranking</SelectItem><SelectItem value="name">Name A–Z</SelectItem><SelectItem value="stage">Stage</SelectItem></SelectContent></Select>
             <Button variant={onlySaved ? "secondary" : "outline"} size="sm" onClick={() => setOnlySaved((v) => !v)}><Star className={cn("size-4", onlySaved && "fill-signal text-signal")} />Saved</Button>
+            {selectedIds.length > 0 && (
+              <Button variant="ghost" size="sm" onClick={() => setState(() => ({ selectedStartupIds: [] }))}>Clear ({selectedIds.length})</Button>
+            )}
             <ToggleGroup type="single" value={view} onValueChange={(v) => v && setView(v as "grid" | "table")} variant="outline" size="sm">
               <ToggleGroupItem value="table" aria-label="Table view"><List className="size-4" /></ToggleGroupItem>
               <ToggleGroupItem value="grid" aria-label="Grid view"><LayoutGrid className="size-4" /></ToggleGroupItem>
@@ -121,8 +158,8 @@ function Discover() {
               </thead>
               <tbody>
                 {rows.map((m) => (
-                  <tr key={m.id} className="group border-b last:border-0 transition hover:bg-accent/40">
-                    <td className="px-4 py-3"><Checkbox aria-label="Compare" checked={compare.includes(m.id)} onCheckedChange={() => toggleCompare(m.id)} /></td>
+                  <tr key={m.id} className={cn("group border-b last:border-0 transition hover:bg-accent/40", selectedIds.includes(m.id) && "bg-accent/30")}>
+                    <td className="px-4 py-3"><Checkbox aria-label={`Select ${m.name}`} checked={selectedIds.includes(m.id)} onCheckedChange={() => toggleSelected(m.id)} /></td>
                     <td className="px-2 py-3 font-mono text-xs text-muted-foreground">{m.rank}</td>
                     <td className="px-4 py-3">
                       <button onClick={() => setPreview(m)} className="flex items-center gap-3 text-left">
@@ -138,6 +175,9 @@ function Discover() {
                       <div className="flex items-center justify-end gap-1">
                         <Links s={m} />
                         <button aria-label="Save" onClick={() => toggleSaved(m.id)} className="rounded-md p-1.5 hover:bg-muted"><Star className={cn("size-4", saved.includes(m.id) ? "fill-signal text-signal" : "text-muted-foreground")} /></button>
+                        <Button size="sm" variant={selectedIds.includes(m.id) ? "secondary" : "outline"} onClick={() => toggleSelected(m.id)}>
+                          {selectedIds.includes(m.id) ? <><Check className="size-3.5" />Selected</> : "Select"}
+                        </Button>
                         <Button asChild size="sm" variant="ghost"><Link to="/startup/$startupId" params={{ startupId: m.id }}>Open</Link></Button>
                       </div>
                     </td>
@@ -150,7 +190,7 @@ function Discover() {
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {rows.map((m) => (
-            <article key={m.id} className="group flex flex-col rounded-xl border bg-card p-5 shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift">
+            <article key={m.id} className={cn("group flex flex-col rounded-xl border bg-card p-5 shadow-soft transition hover:-translate-y-0.5 hover:shadow-lift", selectedIds.includes(m.id) && "border-primary/60 ring-1 ring-primary/30")}>
               <div className="flex items-start gap-3">
                 <Monogram name={m.name} className="size-10" />
                 <div className="min-w-0 flex-1"><h3 className="truncate font-semibold">{m.name}</h3><p className="truncate text-xs text-muted-foreground">{[m.sector, m.stage].filter(Boolean).join(" · ") || "—"}</p></div>
@@ -160,7 +200,9 @@ function Discover() {
               <div className="mt-4 flex items-center justify-between border-t pt-3">
                 <div className="flex items-center gap-2"><span className="font-mono text-[10px] text-muted-foreground">#{m.rank}</span><Verification value={m.verification} /></div>
                 <div className="flex items-center gap-1">
-                  <Checkbox aria-label="Compare" checked={compare.includes(m.id)} onCheckedChange={() => toggleCompare(m.id)} className="mr-1" />
+                  <Button size="sm" variant={selectedIds.includes(m.id) ? "secondary" : "outline"} onClick={() => toggleSelected(m.id)}>
+                    {selectedIds.includes(m.id) ? <><Check className="size-3.5" />Selected</> : "Select"}
+                  </Button>
                   <button aria-label="Save" onClick={() => toggleSaved(m.id)} className="rounded-md p-1.5 hover:bg-muted"><Star className={cn("size-4", saved.includes(m.id) ? "fill-signal text-signal" : "text-muted-foreground")} /></button>
                   <Button size="sm" variant="ghost" onClick={() => setPreview(m)}>Preview</Button>
                 </div>
@@ -192,8 +234,8 @@ function Discover() {
       <Dialog open={compareOpen} onOpenChange={setCompareOpen}>
         <DialogContent className="max-w-4xl">
           <DialogHeader><DialogTitle>Compare startups</DialogTitle></DialogHeader>
-          <div className="grid gap-4" style={{ gridTemplateColumns: `repeat(${compare.length}, minmax(0, 1fr))` }}>
-            {compare.map((id) => matches.find((m) => m.id === id)).filter((m): m is Startup => !!m).map((m) => (
+          <div className="grid gap-4" style={{ gridTemplateColumns: `repeat(${Math.min(3, selectedIds.length)}, minmax(0, 1fr))` }}>
+            {selectedIds.slice(0, 3).map((id) => matches.find((m) => m.id === id)).filter((m): m is Startup => !!m).map((m) => (
               <div key={m.id} className="space-y-3 rounded-xl border p-4">
                 <div className="flex items-center gap-2"><Monogram name={m.name} /><span className="truncate font-semibold">{m.name}</span></div>
                 <ScoreRing score={m.score} size={52} />

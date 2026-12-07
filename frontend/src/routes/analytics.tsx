@@ -87,7 +87,7 @@ function AnalyticsPage() {
       <PageHeader
         eyebrow="Analytics"
         title="Outreach & Match Analytics"
-        description="Live metrics computed from your current matches, drafted emails, and SQLite outreach tracker."
+        description="Live metrics computed from your current matches, drafted emails, and outreach tracker."
       />
 
       {outreachQuery.isError && (
@@ -109,7 +109,7 @@ function AnalyticsPage() {
             <KpiCard label="Matched startups" value={matches.length} hint={matches.length ? `Top fit ${stats.topScore}% · Avg ${stats.avgScore}%` : "Run Discover to rank"} icon={Compass} />
             <KpiCard label="Outreach rows" value={outreach.length} hint="Total tracked entries in DB" icon={Sparkles} />
             <KpiCard label="Drafts written" value={stats.drafted} hint={`${stats.sendRate}% of drafted sent`} icon={FileEdit} />
-            <KpiCard label="Emails sent" value={stats.sent.length} hint="Test-sent to SENDER_EMAIL" icon={CheckCircle2} />
+            <KpiCard label="Emails sent" value={stats.sent.length} hint="Delivered to test inbox" icon={CheckCircle2} />
           </div>
 
           <div className="grid gap-6 lg:grid-cols-2">

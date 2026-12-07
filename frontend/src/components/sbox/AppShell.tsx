@@ -26,10 +26,18 @@ export const NAV = [
   { title: "Analytics", url: "/analytics", icon: BarChart3, key: "n" },
 ] as const;
 
-export function Logo({ compact, tone = "sidebar" }: { compact?: boolean; tone?: "sidebar" | "light" }) {
+export function Logo({
+  compact,
+  tone = "sidebar",
+  size = "default",
+}: {
+  compact?: boolean;
+  tone?: "sidebar" | "light";
+  size?: "default" | "lg";
+}) {
   return (
-    <div className="flex items-center gap-2.5">
-      <svg viewBox="0 0 32 32" className="size-7 shrink-0" aria-hidden>
+    <div className="flex items-center gap-3">
+      <svg viewBox="0 0 32 32" className={cn("shrink-0", size === "lg" ? "size-9" : "size-7")} aria-hidden>
         <rect width="32" height="32" rx="8" className="fill-sidebar-primary" />
         <path d="M9 12.5h9.5a3 3 0 0 1 0 6H13.5a3 3 0 0 0 0 6H23" className="fill-none stroke-sidebar-primary-foreground" strokeWidth="2.6" strokeLinecap="round" />
         <circle cx="23" cy="9.5" r="2" className="fill-sidebar-primary-foreground" />
@@ -37,7 +45,8 @@ export function Logo({ compact, tone = "sidebar" }: { compact?: boolean; tone?: 
       {!compact && (
         <span
           className={cn(
-            "text-[17px] font-semibold tracking-tight",
+            "font-semibold tracking-tight",
+            size === "lg" ? "text-[22px] font-bold" : "text-[17px]",
             tone === "light" ? "text-foreground" : "text-sidebar-accent-foreground",
           )}
         >

@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, ErrorState, Monogram, PageHeader, ScoreRing, Verification, fmtRel } from "@/components/sbox/ui";
-import { api, type Startup } from "@/lib/api";
+import { api, resolveLinkedinUrl, type Startup } from "@/lib/api";
 import { addToPipeline, log, setState, toggleSaved, useStore } from "@/lib/store";
 import { matchPayload } from "@/lib/matching";
 import { cn } from "@/lib/utils";
@@ -29,10 +29,22 @@ export const Route = createFileRoute("/discover")({
 type Sort = "rank" | "name" | "stage";
 
 function Links({ s }: { s: Startup }) {
+  const li = resolveLinkedinUrl(s.linkedin, s.founder, s.name);
   return (
     <div className="flex items-center gap-1">
       {s.website && <a href={s.website.startsWith("http") ? s.website : `https://${s.website}`} target="_blank" rel="noreferrer" aria-label="Website" className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"><Globe className="size-4" /></a>}
-      {s.linkedin && <a href={s.linkedin} target="_blank" rel="noreferrer" aria-label="LinkedIn" className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"><Linkedin className="size-4" /></a>}
+      {li && (
+        <a
+          href={li.href}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={li.isSearch ? `Search ${s.founder || s.name} on LinkedIn` : "LinkedIn"}
+          title={li.isSearch ? "Search founder on LinkedIn (URL not confirmed)" : "Open LinkedIn profile"}
+          className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <Linkedin className="size-4" />
+        </a>
+      )}
       {s.email && <button aria-label="Copy email" onClick={() => { void navigator.clipboard.writeText(s.email); toast.success("Email copied"); }} className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"><Mail className="size-4" /></button>}
     </div>
   );

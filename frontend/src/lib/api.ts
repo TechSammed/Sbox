@@ -41,6 +41,22 @@ const str = (o: Raw, ...keys: string[]) => {
   return "";
 };
 
+export function resolveLinkedinUrl(linkedin: string, founder: string, startupName: string): { href: string; isSearch: boolean } | null {
+  const raw = linkedin.trim();
+  if (/^https?:\/\//i.test(raw)) {
+    return { href: raw, isSearch: false };
+  }
+  if (/^(www\.)?linkedin\.com\//i.test(raw)) {
+    return { href: `https://${raw}`, isSearch: false };
+  }
+  const query = `${founder} ${startupName}`.trim();
+  if (!query) return null;
+  return {
+    href: `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(query)}`,
+    isSearch: true,
+  };
+}
+
 export interface Startup {
   id: string;
   outreachId: string;

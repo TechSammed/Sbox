@@ -6,7 +6,7 @@ import { ArrowLeft, Building2, Copy, Globe, KanbanSquare, Linkedin, Mail, Sparkl
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState, Monogram, Panel, ScoreRing, Verification, fmtRel } from "@/components/sbox/ui";
-import { api } from "@/lib/api";
+import { api, resolveLinkedinUrl } from "@/lib/api";
 import { addToPipeline, toggleSaved, trackView, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -35,6 +35,7 @@ function StartupPage() {
 
   const extra = Object.entries(s.raw).filter(([k, v]) => !SKIP.has(k) && v !== null && v !== "" && typeof v !== "object");
   const web = s.website && (s.website.startsWith("http") ? s.website : `https://${s.website}`);
+  const li = resolveLinkedinUrl(s.linkedin, s.founder, s.name);
 
   return (
     <>
@@ -102,8 +103,8 @@ function StartupPage() {
           <Panel title="Links">
             <div className="space-y-2">
               {web ? <a href={web} target="_blank" rel="noreferrer" className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-muted"><Globe className="size-4 text-primary" /><span className="truncate">{s.website}</span></a> : null}
-              {s.linkedin ? <a href={s.linkedin} target="_blank" rel="noreferrer" className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-muted"><Linkedin className="size-4 text-primary" />LinkedIn</a> : null}
-              {!web && !s.linkedin && <p className="text-sm text-muted-foreground">No links provided.</p>}
+              {li ? <a href={li.href} target="_blank" rel="noreferrer" className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm hover:bg-muted"><Linkedin className="size-4 text-primary" />{li.isSearch ? "Search founder on LinkedIn" : "LinkedIn"}</a> : null}
+              {!web && !li && <p className="text-sm text-muted-foreground">No links provided.</p>}
             </div>
           </Panel>
         </div>

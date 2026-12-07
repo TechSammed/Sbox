@@ -85,58 +85,11 @@ flowchart LR
     API -- "Test-mode Email + Reply-To" --> SMTP
 ```
 
----
 
-## 7. Project Structure
-
-```text
-S_Box/
-├── .env                          # Backend secrets (GROQ_API_KEY, Gmail SMTP credentials)
-├── .gitignore
-├── requirements.txt              # Python backend dependencies
-├── backend/
-│   ├── main.py                   # FastAPI app, REST endpoints, PDF upload validation, SMTP send
-│   ├── database.py               # SQLite connection, foreign-key pragma, table creation
-│   ├── models.py                 # SQLite DDL for startups and outreach tables
-│   ├── load_data.py              # Idempotent CSV -> SQLite loader for startups.csv
-│   ├── matcher.py                # TF-IDF (1-2 grams) + cosine similarity ranking & reasons
-│   ├── email_gen.py              # Groq client, email prompt builder, resume JSON extractor
-│   ├── email_finder.py           # Offline CLI tool for MX lookup + SMTP RCPT TO probing
-│   ├── cold_email.db             # Local SQLite database (auto-created on startup)
-│   └── data/
-│       └── startups.csv          # Curated dataset of 35 Indian startups
-└── frontend/
-    ├── .env                      # Frontend VITE_API_BASE_URL configuration
-    ├── package.json              # React, TanStack, Tailwind, Recharts, Vitest scripts
-    ├── vite.config.ts            # @lovable.dev/vite-tanstack-config + Nitro Cloudflare setup
-    └── src/
-        ├── styles.css            # Tailwind v4 + OKLCH design tokens
-        ├── components/
-        │   ├── sbox/             # AppShell sidebar/header gating, TagInput, shared UI widgets
-        │   └── ui/               # Radix / shadcn UI primitives
-        ├── lib/
-        │   ├── api.ts            # Fetch client, payload normalizers, LinkedIn URL resolver
-        │   ├── store.ts          # localStorage-backed workspace state & validation
-        │   ├── matching.ts       # Flattens Profile fields into matching text payload
-        │   ├── resume.ts         # PDF resume upload wrapper
-        │   ├── documents.ts      # In-memory staged File[] attachment store
-        │   └── attachments.ts    # PDF/DOCX size & extension validation helpers
-        ├── routes/
-        │   ├── index.tsx         # Landing page (sticky header, interactive preview, FAQ)
-        │   ├── profile.tsx       # Profile intake & 4-step PDF resume extraction
-        │   ├── discover.tsx      # Ranked startup explorer, filters, comparison, selection
-        │   ├── outreach.tsx      # Parallel & single draft studio, editor, attachment & send
-        │   ├── applications.tsx  # Client-side Kanban application pipeline
-        │   ├── calendar.tsx      # Client-side interview & follow-up scheduler
-        │   ├── documents.tsx     # In-memory PDF/DOCX tray + extract-to-profile action
-        │   ├── analytics.tsx     # Funnel charts, sector fit averages, sent delivery log
-        │   └── startup/$startupId.tsx  # Single startup workspace view
-        └── test/                 # Vitest unit/routing tests
-```
 
 ---
 
-## 8. How It Works
+## 7. How It Works
 
 1. **Complete Profile (`/profile`):** Fill in required details (`name`, valid phone `contact`, `email`) and optional skills/experience, or upload a PDF resume for Groq extraction. Saving triggers `POST /profile` and unlocks workspace navigation.
 2. **Match Startups (`/discover`):** Clicking **Find matches** calls `POST /matches`, running TF-IDF cosine similarity against all 35 startups in SQLite and inserting `'draft'` rows into `outreach`.
@@ -179,7 +132,7 @@ sequenceDiagram
 
 ---
 
-## 9. Installation & Setup
+## 8. Installation & Setup
 
 ### Prerequisites
 
@@ -255,7 +208,7 @@ npm run dev
 
 
 
-## 10. API Overview
+## 09. API Overview
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -272,7 +225,7 @@ npm run dev
 
 ---
 
-## 11. Deployment
+## 10. Deployment
 
 The project is currently configured for **local development** only (`uvicorn main:app` + `vite dev`).
 
@@ -281,7 +234,7 @@ The project is currently configured for **local development** only (`uvicorn mai
 
 ---
 
-## 12. Limitations
+## 11. Limitations
 
 - **Test-mode self-send only:** By design, `_send_self_email()` sends exclusively to `SENDER_EMAIL` with a `[TESTING-ONLY]` banner; startup founders are never contacted directly.
 - **Unverified dataset contacts:** All 35 rows in `data/startups.csv` currently have `email_verified = 'no'` (public-source guesses) and `founder_linkedin = "Not confirmed - search manually"` (the UI falls back to LinkedIn People search links).
@@ -293,7 +246,7 @@ The project is currently configured for **local development** only (`uvicorn mai
 
 ---
 
-## 13. Future Improvements
+## 12. Future Improvements
 
 - Wire `email_finder.py` (or a hybrid MX filter + paid verification API) into startup ingestion to populate verified founder emails.
 - Add multi-user persistence in SQLite or PostgreSQL for candidate profiles, application Kanban stages, and calendar events, and deduplicate `outreach` rows when re-running matches.
@@ -303,7 +256,3 @@ The project is currently configured for **local development** only (`uvicorn mai
 - Remove unused template leftovers (`pandas` in `requirements.txt`; unused Supabase/Drizzle client files in `frontend/`).
 
 ---
-
-## 14. License
-
-No license has been specified for this repository (there is currently no `LICENSE` file in the project root).

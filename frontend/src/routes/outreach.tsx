@@ -11,9 +11,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { EmptyState, ErrorState, PageHeader, fmtRel } from "@/components/sbox/ui";
-import { api, type Outreach } from "@/lib/api";
+import { api, ApiError, type BatchConfirmationResponse, type Outreach } from "@/lib/api";
 import { addToPipeline, log, moveApp, setState, useStore } from "@/lib/store";
-import { profileToText } from "@/lib/matching";
+import { matchPayload, profileToText } from "@/lib/matching";
 import { useDocs, docs } from "@/lib/documents";
 import { formatBytes, MAX_TOTAL, validateAttachments } from "@/lib/attachments";
 import { cn } from "@/lib/utils";
@@ -45,6 +45,17 @@ function OutreachPage() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [batchQueue, setBatchQueue] = useState<Outreach[]>([]);
   const [batchChoice, setBatchChoice] = useState<"ask" | "review" | "done" | null>(null);
+  const [batchReceipt, setBatchReceipt] = useState<BatchConfirmationResponse | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<{
+    outreachId: string;
+    startupName: string;
+    sentTo: string;
+    replyTo: string;
+    confirmationSent: boolean;
+    confirmationTo: string | null;
+    confirmationReason: string | null;
+    confirmationError: string | null;
+  } | null>(null);
   const [reviewIdx, setReviewIdx] = useState(0);
   const [confirmRegen, setConfirmRegen] = useState(false);
   const [confirmSend, setConfirmSend] = useState(false);
@@ -57,16 +68,41 @@ function OutreachPage() {
   const dirty = !!draft && (draft.subject !== draft.baseSubject || draft.body !== draft.baseBody);
   useBlocker({ shouldBlockFn: () => dirty && !window.confirm("You have unsaved edits. Leave anyway?"), enableBeforeUnload: () => dirty });
 
-  const open = (o: Outreach) => setDraft({ id: o.id, startupId: o.startupId, startupName: o.startupName || matches.find((m) => m.id === o.startupId)?.name || "Startup", subject: o.subject, body: o.body, baseSubject: o.subject, baseBody: o.body });
+  const open = (o: Outreach) => {
+    setLastReceipt(null);
+    setDraft({ id: o.id, startupId: o.startupId, startupName: o.startupName || matches.find((m) => m.id === o.startupId)?.name || "Startup", subject: o.subject, body: o.body, baseSubject: o.subject, baseBody: o.body });
+  };
 
   const batchGen = useMutation({
-    mutationFn: (outreachIds: number[]) =>
-      api.generateBatch({
-        outreach_ids: outreachIds,
-        ...(profileToText(profile) ? { profile_text: profileToText(profile) } : {}),
-      }),
+    mutationFn: async (outreachIds: number[]) => {
+      const text = profileToText(profile);
+      try {
+        return await api.generateBatch({
+          outreach_ids: outreachIds,
+          ...(text ? { profile_text: text } : {}),
+        });
+      } catch (err) {
+        // Recover automatically when browser localStorage held stale outreachIds across DB resets/deploys.
+        if (err instanceof ApiError && err.status === 404 && selectedIds.length > 0 && text) {
+          const refreshed = await api.matches(matchPayload(profile));
+          setState(() => ({ matches: refreshed, matchesAt: new Date().toISOString() }));
+          const freshIds = selectedIds
+            .map((id) => refreshed.find((m) => m.id === id)?.outreachId)
+            .filter((oid): oid is string => !!oid)
+            .map((oid) => Number(oid));
+          if (freshIds.length > 0) {
+            return await api.generateBatch({
+              outreach_ids: freshIds,
+              profile_text: text,
+            });
+          }
+        }
+        throw err;
+      }
+    },
     onSuccess: (drafts) => {
       setBatchQueue(drafts);
+      setBatchReceipt(null);
       setBatchChoice("ask");
       setReviewIdx(0);
       log("outreach", `Generated ${drafts.length} emails in parallel`);
@@ -78,9 +114,11 @@ function OutreachPage() {
 
   const sendAll = useMutation({
     mutationFn: async (items: Outreach[]) => {
-      return Promise.all(items.map((item) => api.send(item.id, files, profile.email)));
+      const outreachIds = items.map((item) => Number(item.id));
+      const receipt = await api.sendBatch(outreachIds, files, profile.email);
+      return { items, receipt };
     },
-    onSuccess: (_, items) => {
+    onSuccess: ({ items, receipt }) => {
       items.forEach((item) => {
         log("sent", `Sent outreach for ${item.startupName} (test mode)`);
         const st = matches.find((m) => m.id === item.startupId);
@@ -90,10 +128,20 @@ function OutreachPage() {
         }
       });
       setState(() => ({ selectedStartupIds: [] }));
+      setBatchReceipt(receipt);
       setBatchChoice("done");
       setDraft(null);
       void qc.invalidateQueries({ queryKey: ["outreach"] });
-      toast.success(`Sent ${items.length} email${items.length === 1 ? "" : "s"} to your test inbox (${profile.email || "SENDER_EMAIL"})`);
+      const errMsg = receipt.error ?? receipt.confirmation_error;
+      if (receipt.confirmation_sent && receipt.confirmation_to) {
+        toast.success(`Confirmation sent to ${receipt.confirmation_to}`);
+      } else if (errMsg) {
+        toast.warning(
+          `Sent ${items.length} email${items.length === 1 ? "" : "s"} to test inbox, but confirmation failed: ${errMsg}`,
+        );
+      } else {
+        toast.success(`Sent ${items.length} email${items.length === 1 ? "" : "s"} to test inbox (SENDER_EMAIL)`);
+      }
     },
     onError: (e) => toast.error(e.message),
   });
@@ -132,15 +180,85 @@ function OutreachPage() {
     onError: (e) => toast.error(e.message),
   });
   const send = useMutation({
-    mutationFn: (d: Draft) => api.send(d.id, files, profile.email),
-    onSuccess: (_, d) => {
+    mutationFn: (d: Draft) => api.send(d.id, files, profile.email, true),
+    onSuccess: (res, d) => {
       log("sent", `Sent outreach for ${d.startupName} (test mode)`);
       const st = matches.find((m) => m.id === d.startupId);
       if (st) { const a = apps.find((x) => x.startupId === st.id) ?? addToPipeline(st); moveApp(a.id, "Contacted"); }
       void qc.invalidateQueries({ queryKey: ["outreach"] });
-      toast.success("Sent to your test inbox (SENDER_EMAIL)");
+      const errMsg = res.error ?? res.confirmation_error ?? null;
+      setLastReceipt({
+        outreachId: d.id,
+        startupName: d.startupName,
+        sentTo: res.sent_to,
+        replyTo: res.reply_to,
+        confirmationSent: Boolean(res.confirmation_sent),
+        confirmationTo: res.confirmation_to ?? null,
+        confirmationReason: res.confirmation_reason ?? null,
+        confirmationError: errMsg,
+      });
+      if (res.confirmation_sent && res.confirmation_to) {
+        toast.success(`Confirmation sent to ${res.confirmation_to}`);
+      } else if (errMsg) {
+        toast.warning(`Outreach sent to test inbox, but confirmation failed: ${errMsg}`);
+      } else {
+        toast.success(`Sent to ${res.sent_to} (SENDER_EMAIL)`);
+      }
     },
     onError: (e) => toast.error(e.message),
+  });
+  const resendSingle = useMutation({
+    mutationFn: (outreachId: string) => api.resendConfirmation(outreachId, profile.email),
+    onSuccess: (res) => {
+      const errMsg = res.error ?? res.confirmation_error ?? null;
+      setLastReceipt((prev) =>
+        prev
+          ? {
+              ...prev,
+              confirmationSent: Boolean(res.confirmation_sent),
+              confirmationTo: res.confirmation_to ?? prev.confirmationTo,
+              confirmationReason: res.confirmation_reason ?? prev.confirmationReason,
+              confirmationError: errMsg,
+            }
+          : prev,
+      );
+      if (res.confirmation_sent && res.confirmation_to) {
+        toast.success(`Confirmation sent to ${res.confirmation_to}`);
+      } else if (errMsg) {
+        toast.error(errMsg);
+      }
+    },
+    onError: (e) => {
+      setLastReceipt((prev) =>
+        prev ? { ...prev, confirmationSent: false, confirmationError: e.message } : prev,
+      );
+      toast.error(e.message);
+    },
+  });
+  const resendBatch = useMutation({
+    mutationFn: (items: Outreach[]) =>
+      api.confirmBatch({
+        outreach_ids: items.map((item) => Number(item.id)),
+        reply_to: profile.email,
+        attachment_names: files.map((f) => f.name),
+      }),
+    onSuccess: (res) => {
+      setBatchReceipt(res);
+      if (res.confirmation_sent && res.confirmation_to) {
+        toast.success(`Confirmation sent to ${res.confirmation_to}`);
+      } else if (res.error ?? res.confirmation_error) {
+        toast.error(res.error ?? res.confirmation_error ?? "Confirmation failed.");
+      }
+    },
+    onError: (e) => {
+      setBatchReceipt((prev) => ({
+        confirmation_sent: false,
+        confirmation_to: prev?.confirmation_to ?? null,
+        error: e.message,
+        confirmation_error: e.message,
+      }));
+      toast.error(e.message);
+    },
   });
 
   useEffect(() => { if (search.startup) setStartupId(search.startup); }, [search.startup]);
@@ -178,7 +296,12 @@ function OutreachPage() {
       <PageHeader eyebrow="Outreach" title="AI outreach studio" description="Generate a personalized founder email, refine it, then send. Every send in test mode goes to your own SENDER_EMAIL inbox." />
       <div className="mb-6 flex items-start gap-3 rounded-xl border border-signal/40 bg-signal/10 p-4">
         <FlaskConical className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
-        <p className="text-sm text-foreground"><span className="font-semibold">Test mode is on.</span> Emails are delivered only to the configured <code className="rounded bg-card px-1 font-mono text-xs">SENDER_EMAIL</code> — founders won't receive anything. There's no recipient field by design.</p>
+        <p className="text-sm text-foreground">
+          <span className="font-semibold">Test mode is on.</span> Outreach drafts are delivered only to the configured <code className="rounded bg-card px-1 font-mono text-xs">SENDER_EMAIL</code> — founders won't receive anything.
+          {profile.email
+            ? <> Confirmation receipts will be emailed to <code className="rounded bg-card px-1 font-mono text-xs">{profile.email}</code>.</>
+            : " Save your profile email in My Profile to receive confirmation receipts."}
+        </p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
@@ -261,8 +384,35 @@ function OutreachPage() {
                 <h2 className="text-lg font-semibold text-foreground">All {batchQueue.length} outreach email{batchQueue.length === 1 ? "" : "s"} sent (test mode)</h2>
               </div>
               <p className="text-sm text-muted-foreground">
-                Delivered to <code className="rounded bg-muted px-1 font-mono text-xs">SENDER_EMAIL</code> with <code className="rounded bg-muted px-1 font-mono text-xs">Reply-To: {profile.email || "SENDER_EMAIL"}</code>. All statuses are updated in the Outreach tracker on the left.
+                Outreach drafts delivered to <code className="rounded bg-muted px-1 font-mono text-xs">SENDER_EMAIL</code>.
               </p>
+              <div className="rounded-lg border bg-muted/40 p-3.5 text-sm">
+                {batchReceipt?.confirmation_sent && batchReceipt.confirmation_to ? (
+                  <p className="font-medium text-success">
+                    Confirmation sent to <code className="font-mono">{batchReceipt.confirmation_to}</code>
+                  </p>
+                ) : (batchReceipt?.error ?? batchReceipt?.confirmation_error) ? (
+                  <p className="font-medium text-destructive">
+                    Confirmation failed: {batchReceipt?.error ?? batchReceipt?.confirmation_error}
+                  </p>
+                ) : (
+                  <p className="text-muted-foreground">Confirmation status unavailable.</p>
+                )}
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Check your Spam or All Mail folder if it is not in your inbox. All statuses are updated in the Outreach tracker on the left.
+                </p>
+                <div className="mt-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={resendBatch.isPending || batchQueue.length === 0}
+                    onClick={() => resendBatch.mutate(batchQueue)}
+                  >
+                    {resendBatch.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                    Resend confirmation
+                  </Button>
+                </div>
+              </div>
             </div>
           ) : gen.isPending && !draft ? (
             <div className="rounded-xl border bg-card p-6 shadow-soft"><div className="mb-4 flex items-center gap-2 text-sm text-primary"><Sparkles className="size-4 animate-pulse" />Writing a personalized email…</div>
@@ -352,6 +502,34 @@ function OutreachPage() {
                   <input ref={fileInput} type="file" accept=".pdf,.docx" multiple hidden onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
                 </div>
                 <p className="mt-2 text-[11px] text-muted-foreground">Max 5 MB per file, 10 MB total. Files stay in this browser tab and aren't stored.</p>
+                {lastReceipt && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3.5 py-3 text-xs text-foreground">
+                    <div className="space-y-1">
+                      <p>
+                        <span className="font-semibold">Last delivery ({lastReceipt.startupName}):</span>{" "}
+                        {lastReceipt.confirmationSent && lastReceipt.confirmationTo ? (
+                          <span className="font-medium text-success">Confirmation sent to {lastReceipt.confirmationTo}.</span>
+                        ) : lastReceipt.confirmationError ? (
+                          <span className="font-medium text-destructive">Confirmation failed: {lastReceipt.confirmationError}</span>
+                        ) : (
+                          <span className="text-muted-foreground">Outreach sent to {lastReceipt.sentTo}.</span>
+                        )}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Outreach draft went to sandbox <code className="font-mono">{lastReceipt.sentTo}</code>. Check Spam if the confirmation is not in your inbox.
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={resendSingle.isPending}
+                      onClick={() => resendSingle.mutate(lastReceipt.outreachId)}
+                    >
+                      {resendSingle.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                      Resend confirmation
+                    </Button>
+                  </div>
+                )}
                 <div className="mt-5 flex justify-end">
                   <Button onClick={() => setConfirmSend(true)} disabled={send.isPending || dirty} className="bg-brand shadow-lift">
                     {send.isPending ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}Send test email
@@ -369,7 +547,7 @@ function OutreachPage() {
           <AlertDialogFooter><AlertDialogCancel>Keep editing</AlertDialogCancel><AlertDialogAction onClick={() => gen.mutate()}>Regenerate</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>
       <AlertDialog open={confirmSend} onOpenChange={setConfirmSend}>
-        <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Send in test mode</AlertDialogTitle><AlertDialogDescription>This email goes only to the configured SENDER_EMAIL inbox, with {files.length} attachment{files.length === 1 ? "" : "s"}. The founder won't receive it.</AlertDialogDescription></AlertDialogHeader>
+        <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Send in test mode</AlertDialogTitle><AlertDialogDescription>This outreach goes only to the configured SENDER_EMAIL inbox, with {files.length} attachment{files.length === 1 ? "" : "s"} (founders will not receive it).{profile.email ? ` A confirmation receipt will also be emailed to ${profile.email}.` : ""}</AlertDialogDescription></AlertDialogHeader>
           <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => draft && send.mutate(draft)}>Send</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>
     </>

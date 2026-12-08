@@ -167,7 +167,7 @@ npm install
 
 ### Environment Variables
 
-Create a root `.env` file inside the repository root (`Sbox/.env`):
+Create a root `.env` file locally (or configure these as **Application settings** on Azure App Service — never hardcode secrets):
 
 ```env
 GROQ_API_KEY=your_groq_api_key
@@ -177,7 +177,11 @@ SENDER_EMAIL_PASSWORD=your_16_char_gmail_app_password
 # GROQ_MODEL=openai/gpt-oss-120b
 # SMTP_HOST=smtp.gmail.com
 # SMTP_PORT=587
+# SMTP_TIMEOUT=15
+# DB_PATH=/home/data/cold_email.db
 ```
+
+> **Important:** `SENDER_EMAIL_PASSWORD` **must be a 16-character Gmail App Password** generated with Google 2-Step Verification enabled—not your regular Google account login password.
 
 Create or verify `frontend/.env`:
 
@@ -220,7 +224,10 @@ npm run dev
 | `POST` | `/email/generate` | Generate a personalized email draft via Groq for one `outreach_id` |
 | `POST` | `/email/generate-batch` | Generate drafts concurrently (`ThreadPoolExecutor`, max 5 workers) for multiple `outreach_ids` |
 | `PUT` | `/email/{outreach_id}` | Save edited `draft_text` back to SQLite |
-| `POST` | `/outreach/{outreach_id}/send` | Send `[TEST]` email + optional PDF/DOCX attachments to `SENDER_EMAIL` with `Reply-To`, updating status to `'sent'` |
+| `POST` | `/outreach/{outreach_id}/send` | Send `[TEST]` email + optional PDF/DOCX attachments to `SENDER_EMAIL`, plus confirmation receipt to user email |
+| `POST` | `/outreach/send-batch` | Send multiple outreach drafts over one SMTP session, plus one consolidated confirmation receipt |
+| `POST` | `/outreach/{outreach_id}/resend-confirmation` | Resend a single-part confirmation receipt to the stored or provided user email |
+| `POST` | `/outreach/confirm-batch` | Send one consolidated confirmation receipt for a batch of outreach records |
 | `GET` | `/outreach` | List all outreach entries joined with startup and founder details |
 
 ---
@@ -230,7 +237,7 @@ npm run dev
 The project is currently configured for **local development** only (`uvicorn main:app` + `vite dev`).
 
 - **Frontend production build:** Running `npm run build` in `frontend/` compiles a client and SSR bundle using Nitro (`3.0.260603-beta`) preconfigured with `preset: "cloudflare-module"` (generating `.output/server/wrangler.json` for Cloudflare Workers deployment via `npx nitro deploy --prebuilt`).
-- **Production deployment requirements:** To host remotely, deploy the FastAPI backend on a Python ASGI host (e.g., Render, Railway, or a VM with persistent storage for SQLite or a Postgres database) and point `VITE_API_BASE_URL` in the deployed frontend to that backend URL.
+- **Azure App Service (Backend):** Deploy with 1 Uvicorn worker (`cd backend && uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}`). When running on Azure (`WEBSITE_SITE_NAME` detected), SQLite automatically persists at `/home/data/cold_email.db` (outside `wwwroot` so redeploys don't wipe outreach records).
 
 ---
 

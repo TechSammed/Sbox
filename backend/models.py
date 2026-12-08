@@ -1,4 +1,4 @@
-"""SQLite table schema definitions for startups and outreach."""
+"""SQLite table schema definitions for startups, outreach, and user profile."""
 
 STARTUPS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS startups (
@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS outreach (
     draft_text TEXT,
     status TEXT NOT NULL DEFAULT 'draft',
     sent_at TEXT,
+    user_email TEXT,
     FOREIGN KEY (startup_id) REFERENCES startups(startup_id)
+);
+"""
+
+USER_PROFILE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS user_profile (
+    profile_id INTEGER PRIMARY KEY CHECK (profile_id = 1),
+    name TEXT NOT NULL,
+    contact TEXT NOT NULL,
+    email TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 """

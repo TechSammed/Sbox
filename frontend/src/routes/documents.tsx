@@ -8,7 +8,8 @@ import { EmptyState, PageHeader, Panel } from "@/components/sbox/ui";
 import { api } from "@/lib/api";
 import { formatBytes, MAX_FILE, MAX_TOTAL, validateAttachments } from "@/lib/attachments";
 import { docs, useDocs } from "@/lib/documents";
-import { log, setState, uid } from "@/lib/store";
+import { log, setState } from "@/lib/store";
+import { mapExtractedToProfile, mergeExtractedProfile } from "@/lib/resume";
 
 export const Route = createFileRoute("/documents")({
   head: () => ({
@@ -54,19 +55,7 @@ function DocumentsPage() {
     try {
       const res = await api.extractResume(file);
       setState((s) => ({
-        profile: {
-          ...s.profile,
-          name: res.name || s.profile.name,
-          summary: res.summary || s.profile.summary,
-          skills: Array.from(new Set([...s.profile.skills, ...(res.skills ?? [])])),
-          interests: Array.from(new Set([...s.profile.interests, ...(res.interests ?? [])])),
-          education: res.education?.length
-            ? [...s.profile.education, ...res.education.map((title) => ({ id: uid(), title, org: "", start: "", end: "", detail: "" }))]
-            : s.profile.education,
-          experience: res.past_companies?.length
-            ? [...s.profile.experience, ...res.past_companies.map((org) => ({ id: uid(), title: "", org, start: "", end: "", detail: "" }))]
-            : s.profile.experience,
-        },
+        profile: mergeExtractedProfile(s.profile, mapExtractedToProfile(res)),
       }));
       log("profile", `Extracted resume details from ${file.name}`);
       toast.success("Resume extracted into your Profile — review before saving");

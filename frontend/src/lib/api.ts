@@ -154,13 +154,29 @@ export function normalizeOutreach(o: Raw): Outreach {
   };
 }
 
+export interface ExtractedResumeEntry {
+  title?: string;
+  org?: string;
+  start?: string;
+  end?: string;
+  detail?: string;
+}
+
 export interface ExtractedResume {
   name: string;
+  email?: string;
+  contact?: string;
+  headline?: string;
+  location?: string;
   summary: string;
-  education: string[];
-  past_companies: string[];
   skills: string[];
+  roles?: string[];
+  industries?: string[];
   interests: string[];
+  education: (ExtractedResumeEntry | string)[];
+  experience?: (ExtractedResumeEntry | string)[];
+  projects?: (ExtractedResumeEntry | string)[];
+  past_companies?: string[];
 }
 
 export interface ProfileSubmissionResponse {
@@ -168,6 +184,38 @@ export interface ProfileSubmissionResponse {
   contact: string;
   email: string;
   submitted_at: string;
+}
+
+export interface SendOutreachResponse {
+  outreach_id: number;
+  startup_id: number;
+  status: string;
+  sent_at: string;
+  sent_to: string;
+  reply_to: string;
+  confirmation_sent?: boolean;
+  confirmation_to?: string | null;
+  message_id?: string | null;
+  error?: string | null;
+  confirmation_reason?: string | null;
+  confirmation_error?: string | null;
+}
+
+export interface BatchConfirmationResponse {
+  confirmation_sent: boolean;
+  confirmation_to?: string | null;
+  message_id?: string | null;
+  error?: string | null;
+  confirmation_reason?: string | null;
+  confirmation_error?: string | null;
+}
+
+export interface BatchSendResponse extends BatchConfirmationResponse {
+  sent_ids: number[];
+  sent_count: number;
+  sent_to: string;
+  reply_to: string;
+  sent_at: string;
 }
 
 export const api = {
@@ -189,11 +237,26 @@ export const api = {
   },
   updateEmail: async (id: string, payload: { subject: string; body: string }) =>
     request<Raw>(`/email/${encodeURIComponent(id)}`, json({ draft_text: combineDraftText(payload.subject, payload.body) }, "PUT")),
-  send: async (id: string, files: File[], replyToEmail?: string) => {
+  send: async (id: string, files: File[], replyToEmail?: string, sendConfirmation = true) => {
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));
     if (replyToEmail && replyToEmail.trim()) fd.append("reply_to", replyToEmail.trim());
-    return request<Raw>(`/outreach/${encodeURIComponent(id)}/send`, { method: "POST", body: fd });
+    fd.append("send_confirmation", sendConfirmation ? "true" : "false");
+    return request<SendOutreachResponse>(`/outreach/${encodeURIComponent(id)}/send`, { method: "POST", body: fd });
   },
+  sendBatch: async (outreachIds: number[], files: File[], replyToEmail?: string) => {
+    const fd = new FormData();
+    fd.append("outreach_ids", JSON.stringify(outreachIds));
+    files.forEach((f) => fd.append("files", f));
+    if (replyToEmail && replyToEmail.trim()) fd.append("reply_to", replyToEmail.trim());
+    return request<BatchSendResponse>("/outreach/send-batch", { method: "POST", body: fd });
+  },
+  confirmBatch: async (payload: { outreach_ids: number[]; reply_to?: string; attachment_names?: string[] }) =>
+    request<BatchConfirmationResponse>("/outreach/confirm-batch", json(payload)),
+  resendConfirmation: async (outreachId: string, replyToEmail?: string) =>
+    request<BatchConfirmationResponse>(
+      `/outreach/${encodeURIComponent(outreachId)}/resend-confirmation`,
+      json(replyToEmail && replyToEmail.trim() ? { reply_to: replyToEmail.trim() } : {}),
+    ),
   outreach: async () => asList(await request<unknown>("/outreach"), "outreach", "items", "data").map(normalizeOutreach),
 };

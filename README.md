@@ -2,7 +2,7 @@
 
 AI-assisted Indian startup discovery and personalized cold-email outreach workspace.
 
----
+live : https://sbox.sammedsavadatte0.workers.dev/
 
 ## 1. Project Overview
 
